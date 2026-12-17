@@ -1,0 +1,6 @@
+---
+offline: true
+exclude_paths:
+  - local/
+  - .venv/
+  - inventory/hosts.yml

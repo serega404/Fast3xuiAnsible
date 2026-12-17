@@ -1,0 +1,86 @@
+---
+- name: Проверить службы
+  ansible.builtin.command: "{{ ('rc-service ' ~ item ~ ' status') if alpine else ('systemctl is-active ' ~ item) }}"
+  changed_when: false
+  loop: ["{{ ssh_service }}", caddy, telegraf, x-ui]
+
+- name: Проверить firewall
+  ansible.builtin.command: ufw status
+  environment:
+    LC_ALL: C
+  changed_when: false
+  register: verify_ufw_check
+  failed_when: "'Status: active' not in verify_ufw_check.stdout"
+
+- name: Проверить процесс Xray
+  ansible.builtin.command: pidof xray-linux-{{ arch }}
+  changed_when: false
+
+- name: Проверить перенаправление HTTP
+  ansible.builtin.uri:
+    url: http://127.0.0.1/
+    headers:
+      Host: "{{ reality_target }}"
+    use_proxy: false
+    follow_redirects: none
+    status_code: 308
+  register: verify_redirect_check
+  failed_when: verify_redirect_check.location | default('') != 'https://' ~ reality_target ~ '/'
+
+- name: Проверить локальный TLS с SNI и HTTP/2
+  # Проверяем результат рукопожатия без вывода двоичных кадров HTTP/2 в Ansible.
+  ansible.builtin.command:
+    argv: [/usr/bin/python3, "-", "{{ reality_target }}"]
+    stdin: |
+      import socket
+      import ssl
+      import sys
+
+      context = ssl.create_default_context()
+      context.minimum_version = context.maximum_version = ssl.TLSVersion.TLSv1_3
+      context.set_alpn_protocols(["h2"])
+      with socket.create_connection(("127.0.0.1", 8443), timeout=5) as conn:
+          with context.wrap_socket(conn, server_hostname=sys.argv[1]) as tls:
+              if tls.selected_alpn_protocol() != "h2":
+                  sys.exit("Сервер не согласовал HTTP/2 через ALPN")
+              print(tls.version(), tls.selected_alpn_protocol())
+  register: verify_tls
+  changed_when: false
+  retries: 12
+  delay: 5
+  until: verify_tls.rc == 0
+
+- name: Проверить сайт через Reality для созданного профиля  # noqa: command-instead-of-module
+  ansible.builtin.command: >-
+    curl --noproxy '*' --resolve {{ reality_target }}:443:127.0.0.1
+    --max-time 10 -fsS -o /dev/null https://{{ reality_target }}/
+  changed_when: false
+  when: not fast_restore and (generated_dir ~ '/client.txt') is file
+
+- name: Получить настройки подписок
+  ansible.builtin.command: python3 /opt/fast-xui/panel.py info
+  register: verify_settings
+  changed_when: false
+  no_log: true
+  check_mode: false
+
+- name: Проверить подписку без вывода секретного URL
+  ansible.builtin.uri:
+    url: "{{ lookup('file', generated_dir ~ '/subscription.txt') | replace('https://' ~ reality_target ~ '/', 'http://127.0.0.1:' ~ ((verify_settings.stdout | from_json).port | string) ~ '/') }}"
+    headers:
+      Host: "{{ reality_target }}"
+      User-Agent: v2rayNG
+    use_proxy: false
+    follow_redirects: none
+    return_content: true
+  register: verify_subscription
+  no_log: true
+  failed_when: verify_subscription.status != 200 or 'vless://' not in (verify_subscription.content | b64decode)
+  when:
+    - not fast_restore and (generated_dir ~ '/subscription.txt') is file
+    - (verify_settings.stdout | from_json).enabled
+    - lookup('file', generated_dir ~ '/subscription.txt').startswith('https://' ~ reality_target ~ '/' ~ (verify_settings.stdout | from_json).path.strip('/') ~ '/')
+
+- name: Показать итог
+  ansible.builtin.debug:
+    msg: "Службы, UFW и TLS проверены для {{ reality_target }}. Локальные данные чистой установки — {{ generated_dir }}."

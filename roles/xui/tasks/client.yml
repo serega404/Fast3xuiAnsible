@@ -1,0 +1,35 @@
+---
+- name: Получить параметры нового клиента через API
+  ansible.builtin.command:
+    cmd: "python3 /opt/fast-xui/panel.py provision {{ reality_target }} {{ arch }}"
+    chdir: /usr/local/x-ui
+  register: xui_credentials
+  changed_when: true
+  no_log: true
+
+- name: Создать локальную папку
+  ansible.builtin.file:
+    path: "{{ generated_dir }}"
+    state: directory
+    mode: '0700'
+  delegate_to: localhost
+
+- name: Сохранить данные на управляющей машине
+  ansible.builtin.copy:
+    content: "{{ item.data }}\n"
+    dest: "{{ generated_dir }}/{{ item.name }}"
+    mode: '0600'
+  vars:
+    values: "{{ xui_credentials.stdout | from_json }}"
+  loop:
+    - {name: panel.yml, data: "{{ values.panel | to_nice_yaml }}"}
+    - {name: client.txt, data: "{{ values.client }}"}
+    - {name: subscription.txt, data: "{{ values.subscription }}"}
+  delegate_to: localhost
+  no_log: true
+  diff: false
+
+- name: Завершить создание клиента
+  ansible.builtin.file:
+    path: /etc/x-ui/.bootstrap.json
+    state: absent

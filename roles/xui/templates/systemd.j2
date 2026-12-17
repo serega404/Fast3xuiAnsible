@@ -1,0 +1,14 @@
+[Unit]
+Description=3x-ui
+After=network.target
+
+[Service]
+WorkingDirectory=/usr/local/x-ui
+ExecStart=/usr/local/x-ui/x-ui
+Restart=on-failure
+RestartSec=5
+UMask=0077
+LimitNOFILE=1048576
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,8 @@
+---
+- name: Проверить новое независимое подключение без пароля
+  ansible.builtin.command:
+    argv: "{{ ['ssh', '-S', 'none', '-o', 'BatchMode=yes', '-o', 'PreferredAuthentications=publickey', '-o', 'StrictHostKeyChecking=yes', '-o', 'HostKeyAlgorithms=ssh-ed25519', '-o', 'ConnectTimeout=5', '-p', '2202'] + (['-i', ansible_ssh_private_key_file | expanduser, '-o', 'IdentitiesOnly=yes'] if ansible_ssh_private_key_file is defined else []) + ['root@' ~ ansible_host, 'true'] }}"
+  delegate_to: localhost
+  changed_when: false
+  retries: 3
+  delay: 2

@@ -1,0 +1,40 @@
+---
+- name: Проверить имя сервера и домен
+  ansible.builtin.assert:
+    that:
+      - inventory_hostname is match('^[a-zA-Z0-9][a-zA-Z0-9_.-]*$')
+      - reality_target is match('^(?:[a-zA-Z0-9][a-zA-Z0-9-]{0,62}[.])+[a-zA-Z]{2,63}$')
+      - ansible_user == 'root'
+
+- name: Проверить адрес подключения к VPS
+  ansible.builtin.assert:
+    that:
+      - ansible_host is defined
+      - ansible_host is string
+      - ansible_host | trim | length > 0
+    fail_msg: "Укажите IP-адрес или SSH-имя для ansible_host у {{ inventory_hostname }} в inventory/hosts.yml."
+
+- name: Проверить локальный ключ до установки
+  ansible.builtin.command:
+    argv: [ssh-keygen, -l, -f, "{{ ssh_keys }}"]
+  delegate_to: localhost
+  changed_when: false
+  check_mode: false
+  when: not fast_restore and ('all' in ansible_run_tags or 'ssh' in ansible_run_tags or 'firewall' in ansible_run_tags)
+
+- name: Определить порт и проверить DNS с управляющей машины
+  ansible.builtin.command:
+    argv: [python3, "{{ role_path }}/files/check.py", "{{ ansible_host }}", "{{ reality_target }}"]
+  delegate_to: localhost
+  register: preflight_probe
+  changed_when: false
+  check_mode: false
+
+- name: Выбрать порт
+  ansible.builtin.set_fact:
+    ansible_port: "{{ (preflight_probe.stdout | from_json).port }}"
+
+- name: Проверить привязку домена
+  ansible.builtin.include_tasks: dns.yml
+  when: "'all' in ansible_run_tags or 'dns' in ansible_run_tags"
+  tags: [dns]

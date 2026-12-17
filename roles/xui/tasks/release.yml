@@ -1,0 +1,46 @@
+---
+- name: Определить необходимость проверки обновлений
+  ansible.builtin.set_fact:
+    xui_check_latest: "{{ not fast_restore and (not xui_release.stat.exists or 'xui' in ansible_run_tags) }}"
+
+- name: Сохранить установленную версию при обычном запуске и восстановлении
+  ansible.builtin.set_fact:
+    xui_selected_version: "{{ xui_release.stat.lnk_source | dirname | basename }}"
+  when: not xui_check_latest
+
+- name: Выбрать последний стабильный релиз для архитектуры VPS
+  when: xui_check_latest
+  block:
+    - name: Получить метаданные релиза 3x-ui
+      ansible.builtin.uri:
+        url: https://api.github.com/repos/MHSanaei/3x-ui/releases/latest
+        headers:
+          Accept: application/vnd.github+json
+        timeout: 20
+      register: xui_latest
+      check_mode: false
+      retries: 3
+      delay: 5
+
+    - name: Найти архив для текущей архитектуры
+      ansible.builtin.set_fact:
+        xui_selected_version: "{{ xui_latest.json.tag_name }}"
+        xui_assets: "{{ xui_latest.json.assets | selectattr('name', 'equalto', 'x-ui-linux-' ~ arch ~ '.tar.gz') | list }}"
+
+    - name: Проверить тег и наличие SHA256 до скачивания
+      ansible.builtin.assert:
+        that:
+          - not xui_latest.json.draft
+          - not xui_latest.json.prerelease
+          - xui_selected_version is match('^v[0-9]+[.][0-9]+[.][0-9]+$')
+          - xui_assets | length == 1
+          - xui_assets[0].digest | default('', true) is match('^sha256:[a-f0-9]{64}$')
+        fail_msg: "Не найден стабильный релиз 3x-ui с проверяемым архивом для {{ arch }}."
+
+    - name: Сохранить контрольную сумму архива
+      ansible.builtin.set_fact:
+        xui_digest: "{{ xui_assets[0].digest }}"
+
+- name: Показать выбранный релиз
+  ansible.builtin.debug:
+    msg: "3x-ui {{ xui_selected_version }} ({{ arch }})"

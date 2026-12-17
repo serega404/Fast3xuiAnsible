@@ -1,0 +1,17 @@
+---
+- name: Развёртывание VPN
+  hosts: vpn
+  gather_facts: false
+  serial: 1
+  roles:
+    - {role: preflight, tags: [always]}
+    - {role: bootstrap, tags: [always]}
+    - {role: upgrade, tags: [upgrade], when: system_upgrade_enabled | bool}
+    - {role: common, tags: [common]}
+    - {role: ssh, tags: [ssh, firewall]}
+    - {role: firewall, tags: [ssh, firewall]}
+    - {role: website, tags: [website]}
+    - {role: xui, tags: [xui]}
+    - {role: caddy, tags: [caddy, xui]}
+    - {role: telegraf, tags: [telegraf]}
+    - {role: verify, tags: [verify]}

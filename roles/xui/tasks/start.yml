@@ -1,0 +1,25 @@
+---
+- name: Прочитать порт панели
+  ansible.builtin.command: python3 /opt/fast-xui/panel.py info
+  register: xui_ports
+  no_log: true
+  changed_when: false
+
+- name: Запустить службу
+  ansible.builtin.service:
+    name: x-ui
+    enabled: true
+    state: started
+
+- name: Дождаться панели
+  ansible.builtin.wait_for:
+    host: 127.0.0.1
+    port: "{{ (xui_ports.stdout | from_json).panel }}"
+    timeout: 30
+
+- name: Дождаться процесса Xray
+  ansible.builtin.command: pidof xray-linux-{{ arch }}
+  register: xui_core_process
+  retries: 10
+  delay: 2
+  changed_when: false

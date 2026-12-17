@@ -1,0 +1,50 @@
+---
+- name: Получить адреса интерфейсов и исходящих соединений VPS
+  ansible.builtin.raw: |
+    ip -o addr show scope global 2>/dev/null | awk '{print $4}'
+    for version in 4 6; do
+      endpoint=https://api.ipify.org
+      if [ "$version" = 6 ]; then endpoint=https://api6.ipify.org; fi
+      if command -v curl >/dev/null; then
+        address=$(curl "-${version}fs" --max-time 5 "$endpoint") ||
+          address=$(curl "-${version}fs" --max-time 5 https://ifconfig.me/ip) || continue
+      elif command -v wget >/dev/null; then
+        address=$(wget -q -T 5 -O - "$endpoint") ||
+          address=$(wget -q -T 5 -O - https://ifconfig.me/ip) || continue
+      else
+        break
+      fi
+      printf '%s\n' "$address"
+    done
+  register: preflight_addresses
+  check_mode: false
+  changed_when: false
+
+- name: Сравнить адреса
+  ansible.builtin.command:
+    argv: [python3, "{{ role_path }}/files/check.py", --compare, "{{ preflight_probe.stdout }}"]
+    stdin: "{{ preflight_addresses.stdout }}"
+  delegate_to: localhost
+  register: preflight_dns_result
+  changed_when: false
+  failed_when: preflight_dns_result.rc not in [0, 2]
+  check_mode: false
+
+- name: Показать результат проверки DNS
+  ansible.builtin.debug:
+    msg: "{{ preflight_dns_result.stdout }}"
+
+- name: Запросить решение при несовпадении
+  ansible.builtin.pause:
+    prompt: "Домен {{ reality_target }} не подтверждён для {{ inventory_hostname }}. Выпуск сертификата может не состояться. Продолжить? [y/N]"
+  register: preflight_answer
+  when: preflight_dns_result.rc == 2 and not (dns_ignore_mismatch | bool)
+
+- name: Прекратить развёртывание без подтверждения
+  ansible.builtin.fail:
+    msg: Развёртывание остановлено до изменения сервера
+  when: preflight_dns_result.rc == 2 and not (dns_ignore_mismatch | bool) and (preflight_answer.user_input | default('') | trim | lower) not in ['yes', 'y', 'да', 'д']
+
+- name: Завершить отдельную проверку DNS
+  ansible.builtin.meta: end_host
+  when: ansible_run_tags == ['dns']

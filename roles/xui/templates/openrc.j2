@@ -1,0 +1,9 @@
+#!/sbin/openrc-run
+command=/usr/local/x-ui/x-ui
+directory=/usr/local/x-ui
+supervisor=supervise-daemon
+respawn_delay=5
+umask 077
+depend() {
+    need net
+}

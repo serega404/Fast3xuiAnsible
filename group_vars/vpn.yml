@@ -1,0 +1,31 @@
+---
+# Учётная запись для подключения к VPS по SSH.
+ansible_user: root
+
+# Файлы на управляющей машине.
+# Общий каталог пользовательских файлов.
+local_dir: "{{ playbook_dir }}/local"
+# Файлы для конкретного сервера по его имени в inventory.
+host_dir: "{{ local_dir }}/hosts/{{ inventory_hostname }}"
+# Сюда Ansible сохраняет реквизиты панели и ссылки после чистой установки.
+generated_dir: "{{ local_dir }}/generated/{{ inventory_hostname }}"
+
+# Обновлять установленные системные пакеты при полном запуске.
+system_upgrade_enabled: true
+# При несовпадении DNS запросить подтверждение. Значение true пропускает вопрос.
+dns_ignore_mismatch: false
+
+# Вычисляются из фактов VPS. Архитектура нужна для выбора архива 3x-ui.
+alpine: "{{ ansible_facts.distribution == 'Alpine' }}"
+arch: "{{ {'x86_64': 'amd64', 'aarch64': 'arm64'}[ansible_facts.architecture] }}"
+# Имя службы OpenSSH зависит от ОС.
+ssh_service: "{{ 'sshd' if alpine else 'ssh' }}"
+
+# Необязательная резервная копия базы для конкретного сервера.
+db_source: "{{ host_dir }}/x-ui.db"
+# Для сайта и публичных ключей файлы конкретного сервера имеют приоритет над общими.
+web_source: "{{ host_dir ~ '/www' if (host_dir ~ '/www') is directory else local_dir ~ '/www' }}"
+ssh_keys: "{{ lookup('first_found', [host_dir ~ '/authorized_keys', local_dir ~ '/authorized_keys']) }}"
+
+# Служебный флаг. Плейбук restore.yml включает его для явного восстановления базы.
+fast_restore: false

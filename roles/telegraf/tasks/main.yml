@@ -1,0 +1,53 @@
+---
+- name: Подключить InfluxData для Debian
+  when: not alpine
+  block:
+    - name: Проверить ключ InfluxData
+      ansible.builtin.get_url:
+        url: https://repos.influxdata.com/influxdata-archive.key
+        checksum: sha256:40557e261cdbdccac91a2dde474cbf101ef672661e64b211b711cc0b904d5dac
+        dest: /etc/apt/keyrings/influxdata.asc
+        mode: '0644'
+
+    - name: Подключить подписанный репозиторий
+      ansible.builtin.copy:
+        dest: /etc/apt/sources.list.d/influxdata.sources
+        mode: '0644'
+        content: |
+          Types: deb
+          URIs: https://repos.influxdata.com/debian
+          Suites: stable
+          Components: main
+          Signed-By: /etc/apt/keyrings/influxdata.asc
+      register: telegraf_influx_source
+
+    - name: Обновить индекс InfluxData
+      ansible.builtin.apt:
+        update_cache: true
+      when: telegraf_influx_source.changed  # noqa: no-handler
+
+- name: Установить Telegraf
+  ansible.builtin.package:
+    name: "{{ ['telegraf', 'telegraf-openrc'] if alpine else ['telegraf'] }}"
+    state: present
+
+- name: Проверить и установить настройки Telegraf
+  ansible.builtin.template:
+    src: "{{ lookup('first_found', [host_dir ~ '/telegraf.conf.j2', local_dir ~ '/telegraf.conf.j2', playbook_dir ~ '/examples/telegraf.conf.j2']) }}"
+    dest: "{{ '/etc/telegraf.conf' if alpine else '/etc/telegraf/telegraf.conf' }}"
+    owner: root
+    group: telegraf
+    mode: '0640'
+    validate: /usr/bin/telegraf --test --config %s
+  no_log: true
+  diff: false
+  notify: Перезапустить Telegraf
+
+- name: Включить Telegraf
+  ansible.builtin.service:
+    name: telegraf
+    state: started
+    enabled: true
+
+- name: Применить настройки мониторинга
+  ansible.builtin.meta: flush_handlers

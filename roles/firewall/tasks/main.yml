@@ -1,0 +1,30 @@
+---
+- name: Применить политики UFW  # noqa: args[module]
+  community.general.ufw:
+    direction: "{{ item }}"
+    policy: "{{ 'allow' if item == 'outgoing' else 'deny' }}"
+  loop: [incoming, outgoing, routed]
+
+- name: Открыть порты сайта и VPN
+  community.general.ufw:
+    rule: allow
+    port: "{{ item.split('/')[0] }}"
+    proto: "{{ item.split('/')[1] }}"
+  loop: [80/tcp, 443/tcp, 443/udp]
+
+- name: Закрыть прежний порт
+  community.general.ufw:
+    rule: allow
+    port: '22'
+    proto: tcp
+    delete: true
+
+- name: Включить UFW
+  community.general.ufw:
+    state: enabled
+
+- name: Включить автозапуск UFW
+  ansible.builtin.service:
+    name: ufw
+    enabled: true
+    state: started

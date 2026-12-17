@@ -1,0 +1,28 @@
+---
+- name: Подготовить каталог сайта
+  ansible.builtin.file:
+    path: /var/www/html
+    state: directory
+    mode: '0755'
+
+- name: Запретить синхронизацию пустого каталога
+  ansible.builtin.assert:
+    that: lookup('fileglob', web_source ~ '/*', wantlist=true) | length > 0
+  when: web_source is directory
+
+- name: Синхронизировать сайт
+  ansible.posix.synchronize:
+    src: "{{ web_source }}/"
+    dest: /var/www/html/
+    delete: true
+    verify_host: true
+    rsync_opts: ['--chown=root:root', '--chmod=D755,F644', '--no-links']
+  when: web_source is directory
+
+- name: Установить заглушку при отсутствии сайта
+  ansible.builtin.copy:
+    src: "{{ playbook_dir }}/examples/www/index.html"
+    dest: /var/www/html/index.html
+    force: false
+    mode: '0644'
+  when: web_source is not directory

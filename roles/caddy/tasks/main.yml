@@ -1,0 +1,38 @@
+---
+- name: Получить эффективные настройки подписок
+  ansible.builtin.command: python3 /opt/fast-xui/panel.py info
+  register: caddy_sub_info
+  changed_when: false
+  check_mode: false
+  no_log: true
+
+- name: Установить Caddy
+  ansible.builtin.package:
+    name: "{{ ['caddy', 'caddy-openrc'] if alpine else ['caddy'] }}"
+    state: present
+
+- name: Проверить и установить Caddyfile
+  vars:
+    sub: "{{ caddy_sub_info.stdout | from_json }}"
+    xui_sub_enabled: "{{ sub.enabled }}"
+    xui_sub_path: "{{ sub.path }}"
+    xui_sub_port: "{{ sub.port }}"
+  ansible.builtin.template:
+    src: "{{ lookup('first_found', [host_dir ~ '/Caddyfile.j2', local_dir ~ '/Caddyfile.j2', playbook_dir ~ '/examples/Caddyfile.j2']) }}"
+    dest: /etc/caddy/Caddyfile
+    mode: '0640'
+    owner: root
+    group: caddy
+    validate: caddy validate --config %s --adapter caddyfile
+  no_log: true
+  diff: false
+  notify: Перечитать Caddyfile
+
+- name: Включить Caddy
+  ansible.builtin.service:
+    name: caddy
+    enabled: true
+    state: started
+
+- name: Применить настройки сайта
+  ansible.builtin.meta: flush_handlers

@@ -1,0 +1,23 @@
+---
+- name: Проверить заменяющую базу
+  ansible.builtin.command: python3 /opt/fast-xui/panel.py validate {{ replacement }}
+  changed_when: false
+
+- name: Убрать старые журналы SQLite и маркер создания
+  ansible.builtin.file:
+    path: "/etc/x-ui/{{ item }}"
+    state: absent
+  loop: [x-ui.db-shm, x-ui.db-wal, x-ui.db-journal, .bootstrap.json]
+
+- name: Установить базу
+  ansible.builtin.copy:
+    remote_src: true
+    src: "{{ replacement }}"
+    dest: /etc/x-ui/x-ui.db
+    mode: '0600'
+  no_log: true
+
+- name: Удалить промежуточную копию
+  ansible.builtin.file:
+    path: /etc/x-ui/.incoming
+    state: absent

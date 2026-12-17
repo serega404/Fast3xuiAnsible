@@ -1,0 +1,27 @@
+---
+- name: Обновить пакеты Debian
+  ansible.builtin.apt:
+    update_cache: true
+    upgrade: safe
+    force_apt_get: true
+    fail_on_autoremove: true
+    lock_timeout: 180
+  when: not alpine
+
+- name: Обновить пакеты Alpine
+  community.general.apk:
+    update_cache: true
+    upgrade: true
+  retries: 3
+  delay: 5
+  when: alpine
+
+- name: Проверить запрос на перезагрузку
+  ansible.builtin.stat:
+    path: /run/reboot-required
+  register: upgrade_reboot_flag
+
+- name: Сообщить о необходимости перезагрузки
+  ansible.builtin.debug:
+    msg: Требуется перезагрузка сервера
+  when: upgrade_reboot_flag.stat.exists

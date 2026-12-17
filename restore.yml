@@ -1,0 +1,20 @@
+---
+- name: Восстановление существующего сервера
+  hosts: vpn
+  gather_facts: false
+  serial: 1
+  vars:
+    fast_restore: true
+  pre_tasks:
+    - name: Проверить выбор одного сервера и наличие копии
+      ansible.builtin.assert:
+        that:
+          - ansible_play_hosts_all | length == 1
+          - ansible_limit is defined
+          - db_source is file
+  roles:
+    - preflight
+    - bootstrap
+    - xui
+    - caddy
+    - verify

@@ -1,0 +1,12 @@
+---
+- name: Подключить Alpine community
+  ansible.builtin.lineinfile:
+    path: /etc/apk/repositories
+    regexp: '^https?://.*/v{{ ansible_facts.distribution_version.split(".")[:2] | join(".") }}/community/?$'
+    line: "https://dl-cdn.alpinelinux.org/alpine/v{{ ansible_facts.distribution_version.split('.')[:2] | join('.') }}/community"
+  when: alpine
+
+- name: Установить зависимости
+  ansible.builtin.package:
+    name: "{{ ['ca-certificates', 'curl', 'openssl', 'rsync', 'tar', 'tzdata', 'ufw'] + (['sqlite', 'ufw-openrc', 'iproute2', 'bash'] if alpine else ['sqlite3', 'gpg', 'iproute2', 'procps']) }}"
+    state: present

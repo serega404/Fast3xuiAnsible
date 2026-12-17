@@ -1,0 +1,69 @@
+---
+- name: Установить ключи root
+  ansible.posix.authorized_key:
+    user: root
+    key: "{{ lookup('file', ssh_keys) }}"
+    exclusive: false
+
+- name: Проверить используемые правила UFW
+  ansible.builtin.command: ufw show added
+  register: ssh_existing_rules
+  changed_when: false
+  check_mode: false
+
+- name: Исключить неуправляемые правила
+  ansible.builtin.assert:
+    that: ssh_existing_rules.stdout_lines | select('match', '^ufw ') | reject('match', '^ufw allow (22/tcp|2202/tcp|80/tcp|443/tcp|443/udp)$') | list | length == 0
+    fail_msg: Обнаружены дополнительные правила UFW. Проверьте ufw show added.
+
+- name: Разрешить новый SSH
+  community.general.ufw:
+    rule: allow
+    port: '2202'
+    proto: tcp
+
+- name: Получить проверенный ключ хоста
+  ansible.builtin.slurp:
+    src: /etc/ssh/ssh_host_ed25519_key.pub
+  register: ssh_host_key
+
+- name: Доверять тому же ключу на новом порту
+  ansible.builtin.known_hosts:
+    name: "[{{ ansible_host }}]:2202"
+    key: "[{{ ansible_host }}]:2202 {{ ssh_host_key.content | b64decode | trim }}"
+  delegate_to: localhost
+
+- name: Подготовить сценарий перехода
+  ansible.builtin.template:
+    src: switch.sh.j2
+    dest: /root/fast-ssh
+    mode: '0700'
+
+- name: Переключить SSH
+  when: not ansible_check_mode
+  block:
+    - name: Подготовить второй порт и откат
+      ansible.builtin.command: /root/fast-ssh prepare {{ ansible_port }}
+      register: ssh_transition
+      changed_when: "'prepared' in ssh_transition.stdout"
+
+    - name: Проверить ключ на новом порту
+      ansible.builtin.include_tasks: probe.yml
+
+    - name: Применить настройки и проверить эффективные значения
+      ansible.builtin.command: /root/fast-ssh commit
+      changed_when: ssh_transition.changed
+
+    - name: Повторно проверить ключ
+      ansible.builtin.include_tasks: probe.yml
+
+    - name: Перейти на новый порт
+      ansible.builtin.set_fact:
+        ansible_port: 2202
+
+    - name: Обновить соединение
+      ansible.builtin.meta: reset_connection
+
+    - name: Подтвердить доступ и отменить откат
+      ansible.builtin.command: /root/fast-ssh confirm
+      changed_when: false

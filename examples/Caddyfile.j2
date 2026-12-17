@@ -1,0 +1,40 @@
+{
+    servers {
+        protocols h1 h2
+    }
+}
+
+http://{{ reality_target }} {
+    redir https://{{ reality_target }}{uri} 308
+}
+
+https://{{ reality_target }}:8443 {
+    bind 127.0.0.1
+    tls {
+        issuer acme {
+            disable_tlsalpn_challenge
+        }
+    }
+
+    header {
+        -Server
+        X-Content-Type-Options nosniff
+        Referrer-Policy no-referrer
+    }
+
+{% if xui_sub_enabled %}
+    handle {{ xui_sub_path }}* {
+        header {
+            Cache-Control "no-store"
+            X-Robots-Tag "noindex, nofollow"
+        }
+        reverse_proxy 127.0.0.1:{{ xui_sub_port }}
+    }
+{% endif %}
+
+    handle {
+        root * /var/www/html
+        encode zstd gzip
+        file_server
+    }
+}

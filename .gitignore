@@ -1,0 +1,8 @@
+/local/
+/inventory/*
+!/inventory/hosts.example.yml
+.venv/
+*.retry
+*.db*
+__pycache__/
+.ansible/

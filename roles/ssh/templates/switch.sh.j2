@@ -1,0 +1,113 @@
+#!/bin/sh
+# Ansible устанавливает этот скрипт как /root/fast-ssh для перехода на SSH 2202.
+# Порядок вызовов: prepare <текущий порт>, проверка входа по ключу, commit,
+# затем повторная проверка и confirm уже через новое соединение.
+set -eu
+umask 077
+cfg=/etc/ssh/sshd_config
+state=/run/fast-ssh
+
+# Имя службы и команда перечитывания зависят от ОС.
+reload() {
+{% if alpine %}
+    rc-service sshd reload
+{% else %}
+    systemctl reload ssh
+{% endif %}
+}
+case "$1" in
+prepare)
+    # Не начинаем второй переход, пока первый ждёт подтверждения или отката.
+    test ! -d "$state"
+    command -v nohup >/dev/null
+{% if not alpine %}
+    socket=no
+    if systemctl is-active --quiet ssh.socket; then socket=yes; fi
+{% endif %}
+    cat > "$cfg.fast" <<'CONFIG'
+Port 2202
+PermitRootLogin prohibit-password
+PubkeyAuthentication yes
+AuthenticationMethods publickey
+PasswordAuthentication no
+KbdInteractiveAuthentication no
+PermitEmptyPasswords no
+MaxAuthTries 3
+LoginGraceTime 30
+MaxStartups 10:30:60
+PerSourceMaxStartups 5
+PerSourcePenalties authfail:10s min:30s max:10m
+X11Forwarding no
+AllowAgentForwarding no
+AllowTcpForwarding local
+GatewayPorts no
+{% if not alpine %}
+UsePAM yes
+{% endif %}
+Subsystem sftp internal-sftp
+CONFIG
+    # Проверяем итоговый конфиг до изменения действующего.
+    /usr/sbin/sshd -t -f "$cfg.fast"
+    if cmp -s "$cfg" "$cfg.fast" && [ "${socket:-no}" = no ]; then
+        rm -f "$cfg.fast"
+        exit 0
+    fi
+    mkdir "$state"
+    # Одна копия нужна для автоматического отката, другая остаётся для ручного восстановления.
+    cp -p "$cfg" "$state/original"
+    cp -p "$cfg" /root/sshd_config.previous
+    mv "$cfg.fast" "$state/final"
+    # Токен связывает отложенный откат с конкретной попыткой. nohup сохраняет процесс при разрыве SSH.
+    token=$(cat /proc/sys/kernel/random/uuid)
+    echo "$token" > "$state/token"
+    nohup /root/fast-ssh rollback "$token" </dev/null >/dev/null 2>&1 &
+    kill -0 "$!"
+    # На время проверки добавляем 2202, сохраняя прежние настройки входа.
+    if [ "$2" = 22 ]; then
+        { printf 'Port 22\nPort 2202\n'; cat "$state/original"; } > "$cfg"
+    else
+        { echo 'Port 2202'; cat "$state/original"; } > "$cfg"
+    fi
+    /usr/sbin/sshd -t
+{% if not alpine %}
+    # При активации через ssh.socket порт задаёт systemd. Передаём прослушивание самому sshd.
+    if [ "$socket" = yes ]; then
+        touch "$state/socket"
+        systemctl disable --now ssh.socket
+        systemctl enable --now ssh
+    fi
+{% endif %}
+    reload
+    echo prepared ;;
+commit)
+    # Первый вход по ключу уже проверен. Применяем итоговый конфиг и сверяем параметры sshd.
+    if test -f "$state/final"; then
+        cp "$state/final" "$cfg"
+        /usr/sbin/sshd -t
+        reload
+    fi
+    /usr/sbin/sshd -T | grep -iqx 'authenticationmethods publickey'
+    /usr/sbin/sshd -T | grep -Eiq '^permitrootlogin (without-password|prohibit-password)$'
+    /usr/sbin/sshd -T | grep -iqx 'kbdinteractiveauthentication no'
+    /usr/sbin/sshd -T | grep -iqx 'passwordauthentication no'
+    test "$(/usr/sbin/sshd -T | awk 'tolower($1)=="port"{print $2}')" = 2202 ;;
+confirm)
+    # После успешного переподключения убираем состояние и токен. Таймер не сможет запустить откат.
+    rm -rf "$state" ;;
+rollback)
+    # Через три минуты восстанавливаем настройки, если эта попытка всё ещё ждёт подтверждения.
+    sleep 180
+    test "$(cat "$state/token")" = "$2" || exit 0
+    cp -p "$state/original" "$cfg"
+{% if not alpine %}
+    if test -f "$state/socket"; then
+        systemctl disable --now ssh
+        systemctl enable --now ssh.socket
+    else
+        reload
+    fi
+{% else %}
+    reload
+{% endif %}
+    rm -rf "$state" ;;
+esac

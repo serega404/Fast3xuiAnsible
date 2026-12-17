@@ -1,0 +1,194 @@
+---
+- name: Подготовить защищённые каталоги
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    mode: '0700'
+  loop: [/etc/x-ui, /var/backups/x-ui, /opt/fast-xui]
+
+- name: Установить помощник настройки
+  ansible.builtin.copy:
+    src: panel.py
+    dest: /opt/fast-xui/panel.py
+    mode: '0700'
+
+- name: Проверить текущую базу
+  ansible.builtin.stat:
+    path: /etc/x-ui/x-ui.db
+  register: xui_current_db
+
+- name: Проверить установленный релиз
+  ansible.builtin.stat:
+    path: /usr/local/x-ui
+  register: xui_release
+
+- name: Защитить стороннюю установку
+  ansible.builtin.assert:
+    that:
+      - not xui_release.stat.exists or xui_release.stat.islnk
+      - not fast_restore or xui_current_db.stat.exists
+      - not fast_restore or xui_release.stat.exists
+      - not xui_release.stat.exists or xui_release.stat.lnk_source is match('^/opt/fast-xui/v[0-9]+[.][0-9]+[.][0-9]+/x-ui$')
+
+- name: Выбрать релиз панели
+  ansible.builtin.include_tasks: release.yml
+
+- name: Определить способ установки
+  ansible.builtin.set_fact:
+    xui_release_path: "/opt/fast-xui/{{ xui_selected_version }}/x-ui"
+    xui_import_db: "{{ fast_restore or (not xui_current_db.stat.exists and db_source is file) }}"
+    xui_backup_path: "/var/backups/x-ui/{{ ansible_facts.date_time.epoch }}.db"
+
+- name: Подготовить релиз
+  when: xui_release.stat.lnk_source | default('') != xui_release_path
+  block:
+    - name: Скачать и проверить архив
+      ansible.builtin.get_url:
+        url: "https://github.com/MHSanaei/3x-ui/releases/download/{{ xui_selected_version }}/x-ui-linux-{{ arch }}.tar.gz"
+        dest: "/opt/fast-xui/{{ xui_selected_version }}.tar.gz"
+        checksum: "{{ xui_digest }}"
+        mode: '0600'
+
+    - name: Создать каталог версии
+      ansible.builtin.file:
+        path: "/opt/fast-xui/{{ xui_selected_version }}"
+        state: directory
+        mode: '0700'
+
+    - name: Распаковать панель
+      ansible.builtin.unarchive:
+        src: "/opt/fast-xui/{{ xui_selected_version }}.tar.gz"
+        remote_src: true
+        dest: "/opt/fast-xui/{{ xui_selected_version }}"
+
+- name: Подготовить проверенную копию
+  ansible.builtin.copy:
+    src: "{{ db_source }}"
+    dest: /etc/x-ui/.incoming
+    mode: '0600'
+    validate: /usr/bin/python3 /opt/fast-xui/panel.py validate %s
+  when: xui_import_db
+  no_log: true
+
+- name: Проверить наличие файлов TLS до остановки панели
+  ansible.builtin.command:
+    argv: [python3, /opt/fast-xui/panel.py, check-cert-files, /etc/x-ui/.incoming, "{{ xui_release_path }}"]
+  when: xui_import_db
+  changed_when: false
+
+- name: Установить службу панели
+  ansible.builtin.template:
+    src: "{{ 'openrc' if alpine else 'systemd' }}.j2"
+    dest: "{{ '/etc/init.d/x-ui' if alpine else '/etc/systemd/system/x-ui.service' }}"
+    mode: "{{ '0755' if alpine else '0644' }}"
+  register: xui_unit
+
+- name: Обновить конфигурацию systemd
+  ansible.builtin.systemd_service:
+    daemon_reload: true
+  when: not alpine and xui_unit.changed
+
+- name: Проверить необходимость инициализации
+  ansible.builtin.stat:
+    path: /etc/x-ui/.initialized
+  register: xui_initialized
+
+- name: Установить или восстановить базу
+  when: xui_import_db or not xui_current_db.stat.exists or not xui_initialized.stat.exists or xui_release.stat.lnk_source | default('') != xui_release_path
+  block:
+    - name: Остановить панель
+      ansible.builtin.service:
+        name: x-ui
+        state: stopped
+      when: xui_release.stat.exists
+
+    - name: Сохранить согласованную копию SQLite
+      ansible.builtin.command: sqlite3 /etc/x-ui/x-ui.db ".backup '{{ xui_backup_path }}'"
+      when: xui_current_db.stat.exists
+      changed_when: true
+
+    - name: Проверить резервную копию перед переключением
+      ansible.builtin.command: python3 /opt/fast-xui/panel.py validate {{ xui_backup_path }}
+      changed_when: false
+      when: xui_current_db.stat.exists
+      register: xui_backup_check
+
+    - name: Переключить версию
+      ansible.builtin.file:
+        path: /usr/local/x-ui
+        src: "{{ xui_release_path }}"
+        state: link
+
+    - name: Заменить базу
+      ansible.builtin.include_tasks: replace.yml
+      vars:
+        replacement: /etc/x-ui/.incoming
+      when: xui_import_db
+
+    - name: Инициализировать настройки локальных слушателей
+      ansible.builtin.command:
+        cmd: "python3 /opt/fast-xui/panel.py init {{ reality_target }}"
+        chdir: /usr/local/x-ui
+      changed_when: true
+      no_log: true
+
+    - name: Запустить и проверить панель
+      ansible.builtin.include_tasks: start.yml
+
+    - name: Зафиксировать успешную инициализацию
+      ansible.builtin.copy:
+        content: "{{ xui_selected_version }}"
+        dest: /etc/x-ui/.initialized
+        mode: '0600'
+  rescue:
+    - name: Найти резервную копию
+      ansible.builtin.stat:
+        path: "{{ xui_backup_path }}"
+      register: xui_backup
+
+    - name: Вернуть рабочее состояние
+      when: xui_backup.stat.exists and xui_release.stat.exists and xui_backup_check is defined and xui_backup_check is succeeded
+      block:
+        - name: Остановить неудачный запуск
+          ansible.builtin.service:
+            name: x-ui
+            state: stopped
+
+        - name: Вернуть прежнюю версию
+          ansible.builtin.file:
+            path: /usr/local/x-ui
+            src: "{{ xui_release.stat.lnk_source }}"
+            state: link
+
+        - name: Вернуть прежнюю базу
+          ansible.builtin.include_tasks: replace.yml
+          vars:
+            replacement: "{{ xui_backup_path }}"
+
+        - name: Проверить восстановление
+          ansible.builtin.include_tasks: start.yml
+
+    - name: Возобновить работу при сбое копирования до замены
+      ansible.builtin.service:
+        name: x-ui
+        state: started
+      when: xui_release.stat.exists and (xui_backup_check is not defined or xui_backup_check is failed)
+
+    - name: Сообщить об ошибке
+      ansible.builtin.fail:
+        msg: "Ошибка установки 3x-ui. Проверьте службу и резервные копии в /var/backups/x-ui."
+
+- name: Обеспечить работу службы
+  ansible.builtin.service:
+    name: x-ui
+    enabled: true
+    state: started
+
+- name: Проверить незавершённое создание клиента
+  ansible.builtin.stat:
+    path: /etc/x-ui/.bootstrap.json
+  register: xui_pending
+
+- name: Создать первого клиента
+  ansible.builtin.include_tasks: client.yml
+  when: xui_pending.stat.exists
