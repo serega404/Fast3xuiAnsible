@@ -1,11 +1,12 @@
 #!/bin/sh
-# Ansible устанавливает этот скрипт как /root/fast-ssh для перехода на SSH 2202.
+# Ansible создаёт временный скрипт в рабочем каталоге Ansible для перехода на SSH 2202.
 # Порядок вызовов: prepare <текущий порт>, проверка входа по ключу, commit,
 # затем повторная проверка и confirm уже через новое соединение.
 set -eu
 umask 077
 cfg=/etc/ssh/sshd_config
-state=/run/fast-ssh
+# После перезагрузки таймер отката уже не работает. Старая блокировка не должна мешать новому запуску.
+state="$(dirname "$0")/fast-ssh-$(cat /proc/sys/kernel/random/boot_id)"
 
 # Имя службы и команда перечитывания зависят от ОС.
 reload() {
@@ -24,7 +25,8 @@ prepare)
     socket=no
     if systemctl is-active --quiet ssh.socket; then socket=yes; fi
 {% endif %}
-    cat > "$cfg.fast" <<'CONFIG'
+    trap 'rm -f "$0.config"' EXIT
+    cat > "$0.config" <<'CONFIG'
 Port 2202
 PermitRootLogin prohibit-password
 PubkeyAuthentication yes
@@ -47,21 +49,21 @@ UsePAM yes
 Subsystem sftp internal-sftp
 CONFIG
     # Проверяем итоговый конфиг до изменения действующего.
-    /usr/sbin/sshd -t -f "$cfg.fast"
-    if cmp -s "$cfg" "$cfg.fast" && [ "${socket:-no}" = no ]; then
-        rm -f "$cfg.fast"
+    /usr/sbin/sshd -t -f "$0.config"
+    if cmp -s "$cfg" "$0.config" && [ "${socket:-no}" = no ]; then
         exit 0
     fi
     mkdir "$state"
     # Одна копия нужна для автоматического отката, другая остаётся для ручного восстановления.
     cp -p "$cfg" "$state/original"
-    cp -p "$cfg" /root/sshd_config.previous
-    mv "$cfg.fast" "$state/final"
+    cp -p "$cfg" /root/backups/sshd_config.previous
+    mv "$0.config" "$state/final"
     # Токен связывает отложенный откат с конкретной попыткой. nohup сохраняет процесс при разрыве SSH.
     token=$(cat /proc/sys/kernel/random/uuid)
     echo "$token" > "$state/token"
-    nohup /root/fast-ssh rollback "$token" </dev/null >/dev/null 2>&1 &
+    nohup /bin/sh "$0" rollback "$token" </dev/null >/dev/null 2>&1 &
     kill -0 "$!"
+    echo prepared
     # На время проверки добавляем 2202, сохраняя прежние настройки входа.
     if [ "$2" = 22 ]; then
         { printf 'Port 22\nPort 2202\n'; cat "$state/original"; } > "$cfg"
@@ -77,8 +79,7 @@ CONFIG
         systemctl enable --now ssh
     fi
 {% endif %}
-    reload
-    echo prepared ;;
+    reload ;;
 commit)
     # Первый вход по ключу уже проверен. Применяем итоговый конфиг и сверяем параметры sshd.
     if test -f "$state/final"; then
@@ -93,7 +94,8 @@ commit)
     test "$(/usr/sbin/sshd -T | awk 'tolower($1)=="port"{print $2}')" = 2202 ;;
 confirm)
     # После успешного переподключения убираем состояние и токен. Таймер не сможет запустить откат.
-    rm -rf "$state" ;;
+    rm -rf "$state"
+    rm -f "$0" ;;
 rollback)
     # Через три минуты восстанавливаем настройки, если эта попытка всё ещё ждёт подтверждения.
     sleep 180
@@ -109,5 +111,6 @@ rollback)
 {% else %}
     reload
 {% endif %}
-    rm -rf "$state" ;;
+    rm -rf "$state"
+    rm -f "$0" ;;
 esac

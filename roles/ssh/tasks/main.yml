@@ -33,17 +33,38 @@
     key: "[{{ ansible_host }}]:2202 {{ ssh_host_key.content | b64decode | trim }}"
   delegate_to: localhost
 
-- name: Подготовить сценарий перехода
-  ansible.builtin.template:
-    src: switch.sh.j2
-    dest: /root/fast-ssh
+- name: Подготовить каталог для резервной копии SSH
+  ansible.builtin.file:
+    path: /root/backups
+    state: directory
     mode: '0700'
 
 - name: Переключить SSH
   when: not ansible_check_mode
   block:
+    - name: Подготовить рабочий каталог при включённом pipelining
+      ansible.builtin.file:
+        path: "{{ ansible_remote_tmp }}"
+        state: directory
+        mode: '0700'
+
+    - name: Создать временный файл для перехода
+      ansible.builtin.tempfile:
+        state: file
+        path: "{{ ansible_remote_tmp }}"
+        prefix: fast-ssh.
+      register: ssh_script
+      changed_when: false
+
+    - name: Подготовить сценарий перехода
+      ansible.builtin.template:
+        src: switch.sh.j2
+        dest: "{{ ssh_script.path }}"
+        mode: '0600'
+      changed_when: false
+
     - name: Подготовить второй порт и откат
-      ansible.builtin.command: /root/fast-ssh prepare {{ ansible_port }}
+      ansible.builtin.command: /bin/sh {{ ssh_script.path }} prepare {{ ansible_port }}
       register: ssh_transition
       changed_when: "'prepared' in ssh_transition.stdout"
 
@@ -51,7 +72,7 @@
       ansible.builtin.include_tasks: probe.yml
 
     - name: Применить настройки и проверить эффективные значения
-      ansible.builtin.command: /root/fast-ssh commit
+      ansible.builtin.command: /bin/sh {{ ssh_script.path }} commit
       changed_when: ssh_transition.changed
 
     - name: Повторно проверить ключ
@@ -65,5 +86,15 @@
       ansible.builtin.meta: reset_connection
 
     - name: Подтвердить доступ и отменить откат
-      ansible.builtin.command: /root/fast-ssh confirm
+      ansible.builtin.command: /bin/sh {{ ssh_script.path }} confirm
+      changed_when: false
+
+  always:
+    - name: Удалить временный сценарий, если переход не требовался
+      ansible.builtin.file:
+        path: "{{ ssh_script.path }}"
+        state: absent
+      when:
+        - ssh_script.path is defined
+        - ssh_transition is not defined or not ssh_transition.changed
       changed_when: false

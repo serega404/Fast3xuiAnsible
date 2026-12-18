@@ -58,7 +58,9 @@
   when: not fast_restore and (generated_dir ~ '/client.txt') is file
 
 - name: Получить настройки подписок
-  ansible.builtin.command: python3 /opt/fast-xui/panel.py info
+  ansible.builtin.command:
+    cmd: /usr/bin/python3 - info
+    stdin: "{{ xui_panel_source }}"
   register: verify_settings
   changed_when: false
   no_log: true

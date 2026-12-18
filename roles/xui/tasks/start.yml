@@ -1,6 +1,8 @@
 ---
 - name: Прочитать порт панели
-  ansible.builtin.command: python3 /opt/fast-xui/panel.py info
+  ansible.builtin.command:
+    cmd: /usr/bin/python3 - info
+    stdin: "{{ xui_panel_source }}"
   register: xui_ports
   no_log: true
   changed_when: false

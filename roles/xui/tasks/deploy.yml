@@ -1,0 +1,175 @@
+---
+- name: Подготовить релиз
+  when: xui_download
+  block:
+    - name: Скачать и проверить архив
+      ansible.builtin.get_url:
+        url: "https://github.com/MHSanaei/3x-ui/releases/download/{{ xui_selected_version }}/x-ui-linux-{{ arch }}.tar.gz"
+        dest: "{{ xui_work.path }}/release.tar.gz"
+        checksum: "{{ xui_digest }}"
+        mode: '0600'
+
+    - name: Распаковать панель
+      ansible.builtin.unarchive:
+        src: "{{ xui_work.path }}/release.tar.gz"
+        remote_src: true
+        owner: root
+        group: root
+        dest: "{{ xui_work.path }}"
+
+- name: Загрузить копию для проверки
+  ansible.builtin.copy:
+    src: "{{ db_source }}"
+    dest: "{{ xui_work.path }}/incoming.db"
+    mode: '0600'
+  when: xui_import_db
+  no_log: true
+
+- name: Проверить загруженную базу до настройки Caddy и остановки панели
+  ansible.builtin.command:
+    argv: [/usr/bin/python3, "-", validate, "{{ xui_work.path }}/incoming.db"]
+    stdin: "{{ xui_panel_source }}"
+  changed_when: false
+  when: xui_import_db
+
+- name: Запустить Caddy до первого импорта для выпуска сертификата
+  ansible.builtin.include_role:
+    name: caddy
+  vars:
+    caddy_settings_db: "{{ xui_work.path }}/incoming.db"
+  when: xui_import_db and not xui_current_db.stat.exists
+
+- name: Проверить наличие файлов TLS до остановки панели
+  ansible.builtin.command:
+    argv: [/usr/bin/python3, "-", check-cert-files, "{{ xui_work.path }}/incoming.db", "{{ xui_work.path ~ '/x-ui' if xui_download else '/usr/local/x-ui' }}"]
+    stdin: "{{ xui_panel_source }}"
+  when: xui_import_db
+  changed_when: false
+  register: xui_tls_files
+  retries: "{{ 24 if not xui_current_db.stat.exists else 0 }}"
+  delay: 5
+  until: xui_tls_files.rc == 0
+
+- name: Установить службу панели
+  ansible.builtin.template:
+    src: "{{ 'openrc' if alpine else 'systemd' }}.j2"
+    dest: "{{ '/etc/init.d/x-ui' if alpine else '/etc/systemd/system/x-ui.service' }}"
+    mode: "{{ '0755' if alpine else '0644' }}"
+  register: xui_unit
+
+- name: Обновить конфигурацию systemd
+  ansible.builtin.systemd_service:
+    daemon_reload: true
+  when: not alpine and xui_unit.changed
+
+- name: Проверить необходимость инициализации
+  ansible.builtin.stat:
+    path: /etc/x-ui/.initialized
+  register: xui_initialized
+
+- name: Установить или восстановить базу
+  when: xui_import_db or not xui_current_db.stat.exists or not xui_initialized.stat.exists or xui_download or xui_current.legacy
+  block:
+    - name: Остановить панель
+      ansible.builtin.service:
+        name: x-ui
+        state: stopped
+      when: xui_current.version != ''
+
+    - name: Сохранить согласованную копию SQLite
+      ansible.builtin.command: sqlite3 /etc/x-ui/x-ui.db ".backup '{{ xui_backup_path }}'"
+      when: xui_current_db.stat.exists
+      changed_when: true
+
+    - name: Проверить резервную копию перед переключением
+      ansible.builtin.command:
+        cmd: /usr/bin/python3 - validate {{ xui_backup_path }}
+        stdin: "{{ xui_panel_source }}"
+      changed_when: false
+      when: xui_current_db.stat.exists
+      register: xui_backup_check
+
+    - name: Установить панель непосредственно в /usr/local/x-ui
+      ansible.builtin.command:
+        argv:
+          - /usr/bin/python3
+          - "-"
+          - install
+          - "{{ xui_work.path ~ '/x-ui' if xui_download else '/usr/local/x-ui' }}"
+          - "{{ xui_selected_version }}"
+          - "{{ xui_program_backup }}"
+        stdin: "{{ xui_release_source }}"
+      register: xui_switch
+      changed_when: true
+      when: xui_download or xui_current.legacy
+
+    - name: Заменить базу
+      ansible.builtin.include_tasks: replace.yml
+      vars:
+        replacement: "{{ xui_work.path }}/incoming.db"
+      when: xui_import_db
+
+    - name: Настроить адреса панели и сервера подписок
+      ansible.builtin.command:
+        cmd: "/usr/bin/python3 - init {{ reality_target }}"
+        stdin: "{{ xui_panel_source }}"
+        chdir: /usr/local/x-ui
+      changed_when: true
+      no_log: true
+
+    - name: Запустить и проверить панель
+      ansible.builtin.include_tasks: start.yml
+
+    - name: Зафиксировать успешную инициализацию
+      ansible.builtin.copy:
+        content: "{{ xui_selected_version }}"
+        dest: /etc/x-ui/.initialized
+        mode: '0600'
+  rescue:
+    - name: Вернуть рабочее состояние
+      when: xui_current.version != '' and xui_backup_check is defined and xui_backup_check is succeeded
+      block:
+        - name: Остановить неудачный запуск
+          ansible.builtin.service:
+            name: x-ui
+            state: stopped
+
+        - name: Вернуть прежнюю версию
+          ansible.builtin.command:
+            argv:
+              - /usr/bin/python3
+              - "-"
+              - rollback
+              - "{{ xui_current.version }}"
+              - "{{ xui_program_backup }}"
+              - "{{ 'legacy' if xui_current.legacy else 'directory' }}"
+            stdin: "{{ xui_release_source }}"
+          when: xui_switch is defined and xui_switch is changed and xui_switch is succeeded
+          changed_when: true
+
+        - name: Вернуть прежнюю базу
+          ansible.builtin.include_tasks: replace.yml
+          vars:
+            replacement: "{{ xui_backup_path }}"
+          when: xui_current_db.stat.exists
+
+        - name: Проверить восстановление
+          ansible.builtin.include_tasks: start.yml
+
+    - name: Возобновить работу при сбое копирования до замены
+      ansible.builtin.service:
+        name: x-ui
+        state: started
+      when: xui_current.version != '' and (xui_backup_check is not defined or xui_backup_check is failed)
+
+    - name: Сообщить об ошибке
+      ansible.builtin.fail:
+        msg: "Ошибка установки 3x-ui. Проверьте службу и резервные копии в /root/backups."
+
+# После проверки запуска старая ссылка для отката больше не нужна.
+- name: Перенести прежнюю установку из /opt в резервные копии
+  ansible.builtin.command:
+    argv: [/usr/bin/python3, "-", archive, "{{ xui_program_backup }}"]
+    stdin: "{{ xui_release_source }}"
+  changed_when: true
+  when: xui_current.legacy

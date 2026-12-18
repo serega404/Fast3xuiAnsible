@@ -1,0 +1,16 @@
+---
+- name: Разрешить root запускать штатное меню текущего релиза
+  ansible.builtin.file:
+    path: /usr/local/x-ui/x-ui.sh
+    state: file
+    owner: root
+    group: root
+    mode: '0700'
+
+- name: Добавить команды x-ui и 3xui в PATH
+  ansible.builtin.file:
+    src: /usr/local/x-ui/x-ui.sh
+    dest: "/usr/bin/{{ item }}"
+    state: link
+    follow: false
+  loop: [x-ui, 3xui]

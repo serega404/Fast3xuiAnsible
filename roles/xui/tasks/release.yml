@@ -1,11 +1,11 @@
 ---
 - name: Определить необходимость проверки обновлений
   ansible.builtin.set_fact:
-    xui_check_latest: "{{ not fast_restore and (not xui_release.stat.exists or 'xui' in ansible_run_tags) }}"
+    xui_check_latest: "{{ not fast_restore and (xui_current.version == '' or 'xui' in ansible_run_tags) }}"
 
 - name: Сохранить установленную версию при обычном запуске и восстановлении
   ansible.builtin.set_fact:
-    xui_selected_version: "{{ xui_release.stat.lnk_source | dirname | basename }}"
+    xui_selected_version: "{{ xui_current.version }}"
   when: not xui_check_latest
 
 - name: Выбрать последний стабильный релиз для архитектуры VPS

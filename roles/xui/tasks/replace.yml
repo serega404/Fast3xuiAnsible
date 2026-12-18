@@ -1,6 +1,8 @@
 ---
 - name: Проверить заменяющую базу
-  ansible.builtin.command: python3 /opt/fast-xui/panel.py validate {{ replacement }}
+  ansible.builtin.command:
+    cmd: /usr/bin/python3 - validate {{ replacement }}
+    stdin: "{{ xui_panel_source }}"
   changed_when: false
 
 - name: Убрать старые журналы SQLite и маркер создания
@@ -16,8 +18,3 @@
     dest: /etc/x-ui/x-ui.db
     mode: '0600'
   no_log: true
-
-- name: Удалить промежуточную копию
-  ansible.builtin.file:
-    path: /etc/x-ui/.incoming
-    state: absent

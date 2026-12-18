@@ -1,7 +1,8 @@
 ---
 - name: Получить параметры нового клиента через API
   ansible.builtin.command:
-    cmd: "python3 /opt/fast-xui/panel.py provision {{ reality_target }} {{ arch }}"
+    cmd: "/usr/bin/python3 - provision {{ reality_target }} {{ arch }}"
+    stdin: "{{ xui_panel_source }}"
     chdir: /usr/local/x-ui
   register: xui_credentials
   changed_when: true

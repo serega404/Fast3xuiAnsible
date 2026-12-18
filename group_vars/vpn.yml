@@ -1,6 +1,7 @@
 ---
 # Учётная запись для подключения к VPS по SSH.
 ansible_user: root
+ansible_remote_tmp: /root/.ansible/tmp
 
 # Файлы на управляющей машине.
 # Общий каталог пользовательских файлов.
@@ -20,6 +21,11 @@ alpine: "{{ ansible_facts.distribution == 'Alpine' }}"
 arch: "{{ {'x86_64': 'amd64', 'aarch64': 'arm64'}[ansible_facts.architecture] }}"
 # Имя службы OpenSSH зависит от ОС.
 ssh_service: "{{ 'sshd' if alpine else 'ssh' }}"
+
+# Передаём код помощников в Python через stdin при каждом вызове.
+xui_panel_source: "{{ lookup('ansible.builtin.file', playbook_dir ~ '/roles/xui/files/panel.py') }}"
+
+xui_release_source: "{{ lookup('ansible.builtin.file', playbook_dir ~ '/roles/xui/files/release.py') }}"
 
 # Необязательная резервная копия базы для конкретного сервера.
 db_source: "{{ host_dir }}/x-ui.db"

@@ -1,7 +1,7 @@
 """Вспомогательный скрипт Ansible для настройки 3x-ui на VPS.
 
 - init создаёт учётные данные при чистой установке, привязывает панель
-  и сервер подписок к 127.0.0.1 и задаёт публичный HTTPS-адрес подписок.
+  к 0.0.0.0, сервер подписок к 127.0.0.1 и задаёт публичный HTTPS-адрес подписок.
 - validate проверяет целостность SQLite, наличие администратора и таблицы
   входящих подключений, а также допустимость пути подписки и портов.
 - check-cert-files проверяет файлы TLS панели и активных подключений перед импортом.
@@ -87,14 +87,14 @@ def info(s):
 
 
 def initialize(domain):
-    """Настраивает локальный доступ к панели и публичный HTTPS-адрес подписок."""
+    """Настраивает прослушивание панели на всех IPv4-интерфейсах и публичный HTTPS-адрес подписок."""
     # Сохраняем исходные реквизиты до вызова x-ui, чтобы использовать их при повторном запуске.
     if not DB.exists() and not PENDING.exists():
         pending = dict(username=secrets.token_hex(8), password=secrets.token_urlsafe(27),
                        path="/" + secrets.token_hex(16) + "/", port=2053,
                        uuid=str(uuid.uuid4()), sid=secrets.token_hex(8), sub=secrets.token_hex(16))
         PENDING.write_text(json.dumps(pending))
-    args = ["./x-ui", "setting", "-listenIP", "127.0.0.1"]
+    args = ["./x-ui", "setting", "-listenIP", "0.0.0.0"]
     if PENDING.exists():
         data = json.loads(PENDING.read_text())
         args += ["-username", data["username"], "-password", data["password"],
@@ -104,7 +104,7 @@ def initialize(domain):
     s = read(DB)
     cfg = info(s)
     # Публичный HTTPS обслуживает Caddy. Сервер подписок принимает HTTP только на localhost.
-    changes = {"webListen": "127.0.0.1", "subListen": "127.0.0.1",
+    changes = {"webListen": "0.0.0.0", "subListen": "127.0.0.1",
                "subPath": cfg["path"], "subURI": "https://" + domain + cfg["path"],
                "subDomain": domain, "subCertFile": "", "subKeyFile": ""}
     with sqlite3.connect(DB) as db:

@@ -1,0 +1,20 @@
+---
+- name: Прочитать адрес панели
+  ansible.builtin.command:
+    argv: [sqlite3, -readonly, /etc/x-ui/x-ui.db, "SELECT value FROM settings WHERE key='webListen'"]
+  changed_when: false
+  register: xui_listen
+
+- name: Включить прослушивание панели на всех IPv4-интерфейсах
+  when: xui_listen.stdout | default('') != '0.0.0.0' and not ansible_check_mode
+  block:
+    - name: Установить адрес панели через CLI 3x-ui
+      ansible.builtin.command:
+        cmd: ./x-ui setting -listenIP 0.0.0.0
+        chdir: /usr/local/x-ui
+      changed_when: true
+
+    - name: Применить адрес панели
+      ansible.builtin.service:
+        name: x-ui
+        state: restarted
