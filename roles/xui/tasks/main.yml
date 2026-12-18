@@ -1,4 +1,17 @@
 ---
+- name: Проверить текущую базу
+  ansible.builtin.stat:
+    path: /etc/x-ui/x-ui.db
+  register: xui_current_db
+
+- name: Проверить возможность восстановления существующей базы
+  ansible.builtin.assert:
+    that: xui_current_db.stat.exists
+    fail_msg: >-
+      На VPS отсутствует /etc/x-ui/x-ui.db. Для первой установки с импортом
+      запустите ansible-playbook site.yml --limit {{ inventory_hostname }}.
+  when: fast_restore
+
 - name: Подготовить защищённые каталоги
   ansible.builtin.file:
     path: "{{ item }}"
@@ -12,11 +25,6 @@
     dest: /opt/fast-xui/panel.py
     mode: '0700'
 
-- name: Проверить текущую базу
-  ansible.builtin.stat:
-    path: /etc/x-ui/x-ui.db
-  register: xui_current_db
-
 - name: Проверить установленный релиз
   ansible.builtin.stat:
     path: /usr/local/x-ui
@@ -26,7 +34,6 @@
   ansible.builtin.assert:
     that:
       - not xui_release.stat.exists or xui_release.stat.islnk
-      - not fast_restore or xui_current_db.stat.exists
       - not fast_restore or xui_release.stat.exists
       - not xui_release.stat.exists or xui_release.stat.lnk_source is match('^/opt/fast-xui/v[0-9]+[.][0-9]+[.][0-9]+/x-ui$')
 
@@ -70,11 +77,22 @@
   when: xui_import_db
   no_log: true
 
+- name: Запустить Caddy до первого импорта для выпуска сертификата
+  ansible.builtin.include_role:
+    name: caddy
+  vars:
+    caddy_settings_db: /etc/x-ui/.incoming
+  when: xui_import_db and not xui_current_db.stat.exists
+
 - name: Проверить наличие файлов TLS до остановки панели
   ansible.builtin.command:
     argv: [python3, /opt/fast-xui/panel.py, check-cert-files, /etc/x-ui/.incoming, "{{ xui_release_path }}"]
   when: xui_import_db
   changed_when: false
+  register: xui_tls_files
+  retries: "{{ 24 if not xui_current_db.stat.exists else 0 }}"
+  delay: 5
+  until: xui_tls_files.rc == 0
 
 - name: Установить службу панели
   ansible.builtin.template:

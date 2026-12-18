@@ -1,6 +1,7 @@
 ---
 - name: Получить эффективные настройки подписок
-  ansible.builtin.command: python3 /opt/fast-xui/panel.py info
+  ansible.builtin.command:
+    argv: [python3, /opt/fast-xui/panel.py, info, "{{ caddy_settings_db | default('/etc/x-ui/x-ui.db') }}"]
   register: caddy_sub_info
   changed_when: false
   check_mode: false

@@ -180,6 +180,8 @@ if __name__ == "__main__":
             sys.exit("Файлы TLS недоступны на VPS. Подготовьте сертификаты и ключи перед импортом.\n"
                      + "\n".join(missing))
     elif action == "info":
-        print(json.dumps(info(read(DB))))
+        # При первой установке Caddy нужны параметры подписок ещё до замены базы.
+        source = Path(sys.argv[2]) if len(sys.argv) > 2 else DB
+        print(json.dumps(info(read(source))))
     elif action == "provision":
         provision(*sys.argv[2:])
